@@ -5,6 +5,8 @@ ESPHome component to control and read values from Huawei R48xx power supplies vi
 Fork of [mb-software/esphome-huawei-r4850](https://github.com/mb-software/esphome-huawei-r4850).
 
 ## Requirements
+ESPHome 2026.12.0 or newer receives CAN frames through `add_frame_callback()` (no payload copy per frame); older versions fall back to `add_callback()`.
+
 This component is tested and verified to work on ESP32 using the `esp32_can` platform.  
 In addition to the ESP32 board, a CAN transceiver like the SN65HVD230 is required. These can be wired directly to the 3.3V GPIO and supply pins of the ESP32 board.  
 The component has also been tested with the `mcp2515` platform, but due to ESPHome limits (no interrupts, no TX queue, no RX filtering), it's almost guaranteed sensor updates and control messages will be lost, making it unreliable.
@@ -41,7 +43,10 @@ huawei_r4850:
 - **update_interval** ([Time](https://esphome.io/guides/configuration-types#config-time), Default `5s`): Update interval for sensors
 - **resend_interval** ([Time](https://esphome.io/guides/configuration-types#config-time), Default `5s`): Interval for numbers and switches with `resend: true` to resend their state (see [Resend](#resend))
 - **psu_address** (int, Optional): Address of the PSU (1 = first PSU, 2 = second, ...), see [PSU addressing](#psu-addressing)
-- **slot_id** (uint16, Optional): The slot ID of this PSU, see [PSU addressing](#psu-addressing)
+- **psu_slot_id** (uint16, Optional): The slot ID of this PSU, see [PSU addressing](#psu-addressing)
+- **connection_timeout** ([Time](https://esphome.io/guides/configuration-types#config-time), Default `1s`, min `500ms`): Time without the PSU's unsolicited messages (sent about every 377 ms) after which the PSU counts as disconnected: sensors become unknown, `on_disconnected` runs and the PSU is initialized again
+- **on_connected** ([Automation](https://esphome.io/automations/)): Runs when the PSU is initialized and ready (after the inputs have sent their values)
+- **on_disconnected** ([Automation](https://esphome.io/automations/)): Runs when the PSU is lost (timeout, address renegotiation, slot id conflict)
 
 #### PSU addressing
 PSUs can either be addressed by their auto-negotiated address (`psu_address`) or by their slot ID (`slot_id`).
@@ -51,7 +56,7 @@ When using a single PSU, `psu_address: 1` is always safe to use.
 When using multiple PSUs on a single bus with `psu_address`, PSUs can change their addresses if another one joins the bus.
 
 If is this is an issue (for example when PSUs are on different phases or are used to charge different batteries, etc.),
-PSUs can instead be addressed by their `slot_id`.
+PSUs can instead be addressed by their `psu_slot_id`.
 The slot id depends on how the slot detect pins are wired up:
 | top slot detect pin | bottom slot detect pin  | slot_id value |
 |---------------------|-------------------------|---------------|
@@ -214,6 +219,46 @@ There are two configuration settings to control this:
 - `resend_interval` on the main component sets the time interval in which to resend the register values
 
 For the registers where this matters because the PSU resets them on AC loss (`output_voltage`, `max_output_current`, `fan_duty_cycle`), this is enabled by default.
+
+### Limits
+
+Every value a number sends to the PSU is clamped to the number's `min_value` / `max_value`: values set from Home Assistant, MQTT, `number.set`, restored values (`restore_value: true`) and the C++ call `send_state()`.
+`max_value` is therefore the hard limit of the device, e.g. a battery's maximum charge voltage.
+
+### Actions, conditions and triggers
+
+```yaml
+huawei_r4850:
+  - id: huawei_r4850_1
+    canbus_id: can
+    psu_address: 1
+    on_connected:
+      - logger.log: "PSU ready"
+    on_disconnected:
+      - switch.turn_on: standby_1
+
+interval:
+  - interval: 60s
+    then:
+      - if:
+          condition:
+            huawei_r4850.is_ready: huawei_r4850_1
+          then:
+            - huawei_r4850.resend_inputs: huawei_r4850_1
+```
+
+- **huawei_r4850.resend_inputs** (`id` of the main component): Sends the last value of every number and switch of this PSU again, also those with `resend: false`. Does nothing while the PSU is not ready.
+- **huawei_r4850.resend_input** (`id` of a number or switch of this component): Sends the last value of this one entity again.
+- **huawei_r4850.is_ready** (condition, `id` of the main component): True while the PSU is initialized and connected.
+- **on_connected** / **on_disconnected**: see [Main component](#main-component). In `on_disconnected` the PSU cannot be reached: a `switch.turn_on` / `number.set` there stores the value, and it is sent when the PSU is connected again.
+
+The CAN bus connectivity binary sensor is `false` from boot until the PSU is ready.
+Restored numbers and switches (`restore_value`, `restore_mode`) are sent when the PSU is ready, not at boot.
+
+From C++, `HuaweiR4850Number::send_state(float)` sends a value once without storing it (clamped like above).
+`HuaweiR4850Component::send_input(index)` resends one input by its registration index (numbers in the order `output_voltage`, `output_voltage_default`, `max_output_current`, `max_output_current_default`, `max_ac_current`, `fan_duty_cycle`, switches `fan_speed_max`, `standby`, each only if configured; the order between the number and switch platforms is up to code generation). `huawei_r4850.resend_input` with the entity's id is the reliable way.
+`HuaweiR4850Component::set_value(register_id, data)` takes a `std::vector<uint8_t>` of 6 bytes as before, or a `RegisterValue` (`std::array<uint8_t, 6>`).
+Numbers reject a negative `min_value` and a `min_value` greater than `max_value`.
 
 ### Example config
 

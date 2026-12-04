@@ -18,7 +18,12 @@ from esphome.const import (
     UNIT_VOLT,
 )
 from esphome.types import ConfigType
-from .. import CONF_HUAWEI_R4850_ID, HUAWEI_R4850_COMPONENT_SCHEMA, huawei_r4850_ns
+from .. import (
+    CONF_HUAWEI_R4850_ID,
+    HUAWEI_R4850_COMPONENT_SCHEMA,
+    HuaweiR4850Input,
+    huawei_r4850_ns,
+)
 
 ICON_CURRENT_DC = "mdi:current-dc"
 
@@ -41,10 +46,28 @@ REGISTER_IDS = {
 }
 
 HuaweiR4850Number = huawei_r4850_ns.class_(
-    "HuaweiR4850Number", number.Number, cg.Component
+    "HuaweiR4850Number", number.Number, cg.Component, HuaweiR4850Input
 )
 
-CONFIG_SCHEMA = HUAWEI_R4850_COMPONENT_SCHEMA.extend(
+def validate_ranges(config: ConfigType) -> ConfigType:
+    for number_name in REGISTER_IDS:
+        if number_name not in config:
+            continue
+        conf = config[number_name]
+        if conf[CONF_MIN_VALUE] < 0:
+            raise cv.Invalid(
+                f"{CONF_MIN_VALUE} must not be negative",
+                path=[number_name, CONF_MIN_VALUE],
+            )
+        if conf[CONF_MIN_VALUE] > conf[CONF_MAX_VALUE]:
+            raise cv.Invalid(
+                f"{CONF_MIN_VALUE} must not be greater than {CONF_MAX_VALUE}",
+                path=[number_name, CONF_MIN_VALUE],
+            )
+    return config
+
+
+SCHEMA = HUAWEI_R4850_COMPONENT_SCHEMA.extend(
     {
         cv.Optional(CONF_OUTPUT_VOLTAGE): number.number_schema(
             HuaweiR4850Number,
@@ -142,6 +165,8 @@ CONFIG_SCHEMA = HUAWEI_R4850_COMPONENT_SCHEMA.extend(
     }
 )
 
+CONFIG_SCHEMA = cv.All(SCHEMA, validate_ranges)
+
 
 async def to_code(config: ConfigType) -> None:
     hub = await cg.get_variable(config[CONF_HUAWEI_R4850_ID])
@@ -158,7 +183,7 @@ async def to_code(config: ConfigType) -> None:
                 max_value=conf[CONF_MAX_VALUE],
                 step=conf[CONF_STEP],
             )
-            cg.add(getattr(hub, "register_input")(var))
+            cg.add(hub.register_input(var))
             cg.add(var.set_parent(hub, register_id))
             cg.add(var.set_restore_value(conf[CONF_RESTORE_VALUE]))
             cg.add(var.set_resend(conf[CONF_RESEND]))

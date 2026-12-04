@@ -9,7 +9,12 @@ from esphome.const import (
     ICON_POWER,
 )
 from esphome.types import ConfigType
-from .. import CONF_HUAWEI_R4850_ID, HUAWEI_R4850_COMPONENT_SCHEMA, huawei_r4850_ns
+from .. import (
+    CONF_HUAWEI_R4850_ID,
+    HUAWEI_R4850_COMPONENT_SCHEMA,
+    HuaweiR4850Input,
+    huawei_r4850_ns,
+)
 
 CONF_RESEND = "resend"
 
@@ -22,7 +27,7 @@ REGISTER_IDS = {
 }
 
 HuaweiR4850Switch = huawei_r4850_ns.class_(
-    "HuaweiR4850Switch", switch.Switch, cg.Component
+    "HuaweiR4850Switch", switch.Switch, cg.Component, HuaweiR4850Input
 )
 
 CONFIG_SCHEMA = HUAWEI_R4850_COMPONENT_SCHEMA.extend(
@@ -64,7 +69,7 @@ async def to_code(config: ConfigType) -> None:
             var = cg.new_Pvariable(conf[CONF_ID])
             await cg.register_component(var, conf)
             await switch.register_switch(var, conf)
-            cg.add(getattr(hub, "register_input")(var))
+            cg.add(hub.register_input(var))
             cg.add(var.set_parent(hub, register_id))
             cg.add(var.set_restore_mode(conf[CONF_RESTORE_MODE]))
             cg.add(var.set_resend(conf[CONF_RESEND]))
