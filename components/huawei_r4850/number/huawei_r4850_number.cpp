@@ -102,7 +102,7 @@ void HuaweiR4850Number::send_state(float value) {
 
     case SET_FAN_DUTY_CYCLE: {
       const uint16_t raw = static_cast<uint16_t>(value / 100.0f * 25600.0f);
-      this->parent_->set_value(this->register_id_, {static_cast<uint8_t>((raw >> 8) & 0xFF),
+      this->parent_->set_value(this->register_id_, RegisterValue{static_cast<uint8_t>((raw >> 8) & 0xFF),
                                                     static_cast<uint8_t>(raw & 0xFF), 0x00, 0x00, 0x00, 0x00});
       break;
     }

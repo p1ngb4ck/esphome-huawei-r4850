@@ -14,7 +14,8 @@ void HuaweiR4850Switch::write_state(bool state) {
 }
 
 void HuaweiR4850Switch::send_state_(bool state) {
-  this->parent_->set_value(this->register_id_, {0x00, static_cast<uint8_t>(state ? 0x01 : 0x00), 0x00, 0x00, 0x00, 0x00});
+  this->parent_->set_value(this->register_id_,
+                           RegisterValue{0x00, static_cast<uint8_t>(state ? 0x01 : 0x00), 0x00, 0x00, 0x00, 0x00});
 }
 
 void HuaweiR4850Switch::resend_state() {
