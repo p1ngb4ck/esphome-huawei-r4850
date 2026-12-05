@@ -5,6 +5,7 @@
 
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
+#include "esphome/core/version.h"
 
 namespace esphome::huawei_r4850 {
 
@@ -38,7 +39,11 @@ void HuaweiR4850Number::setup() {
   if (this->last_state_.has_value() || !this->restore_value_)
     return;
 
+#if ESPHOME_VERSION_CODE >= VERSION_CODE(2026, 7, 0)
+  this->pref_ = this->make_entity_preference<float>();
+#else
   this->pref_ = global_preferences->make_preference<float>(this->get_object_id_hash());
+#endif
   float value;
   if (this->pref_.load(&value) && !std::isnan(value))
     this->last_state_ = clamp(value, this->traits.get_min_value(), this->traits.get_max_value());
