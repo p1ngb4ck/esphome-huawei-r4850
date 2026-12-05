@@ -83,7 +83,10 @@ class ESP32Can final : public canbus::Canbus {
   TxSlot *tx_slots_{nullptr};
   uint32_t tx_slot_count_{0};
   uint32_t tx_next_{0};
-  std::atomic<uint8_t> pending_events_{0};
+  std::atomic<uint32_t> event_passive_{0};
+  std::atomic<uint32_t> event_active_{0};
+  std::atomic<uint32_t> event_bus_off_{0};
+  std::atomic<uint32_t> event_rx_queue_full_{0};
   std::atomic<bool> bus_off_state_{false};
   std::atomic<uint32_t> tx_failed_{0};
   std::atomic<uint32_t> rx_missed_{0};

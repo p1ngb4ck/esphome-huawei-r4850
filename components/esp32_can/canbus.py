@@ -17,6 +17,7 @@ from esphome.components.esp32 import (
     VARIANT_ESP32P4,
     VARIANT_ESP32S2,
     VARIANT_ESP32S3,
+    add_idf_sdkconfig_option,
     get_esp32_variant,
     include_builtin_idf_component,
 )
@@ -38,6 +39,7 @@ CODEOWNERS = ["@Sympatron"]
 DEPENDENCIES = ["esp32"]
 
 CONF_TX_ENQUEUE_TIMEOUT = "tx_enqueue_timeout"
+CONF_ISR_CACHE_SAFE = "isr_cache_safe"
 
 esp32_can_ns = cg.esphome_ns.namespace("esp32_can")
 esp32_can = esp32_can_ns.class_("ESP32Can", CanbusComponent)
@@ -108,6 +110,7 @@ CONFIG_SCHEMA = canbus.CANBUS_SCHEMA.extend(
         cv.Optional(CONF_RX_QUEUE_LEN): cv.int_range(min=1, max=1024),
         cv.Optional(CONF_TX_QUEUE_LEN): cv.int_range(min=1, max=1024),
         cv.Optional(CONF_TX_ENQUEUE_TIMEOUT): cv.positive_time_period_milliseconds,
+        cv.Optional(CONF_ISR_CACHE_SAFE, default=False): cv.boolean,
     }
 )
 
@@ -138,6 +141,8 @@ def get_default_tx_enqueue_timeout(bit_rate: str) -> int:
 async def to_code(config: ConfigType) -> None:
     include_builtin_idf_component("driver")
     include_builtin_idf_component("esp_driver_twai")
+    if config[CONF_ISR_CACHE_SAFE]:
+        add_idf_sdkconfig_option("CONFIG_TWAI_ISR_CACHE_SAFE", True)
     var = cg.new_Pvariable(config[CONF_ID])
     await canbus.register_canbus(var, config, reports_status=True)
 

@@ -3,6 +3,8 @@
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
+#include <esp_attr.h>
+
 #include <algorithm>
 #include <cstring>
 
@@ -12,7 +14,20 @@ ESPHOME_LOG_TAG(TAG, "esp32_can");
 
 #ifdef ESP32_CAN_NODE_API
 
-bool ESP32Can::on_rx_done_(twai_node_handle_t handle, const twai_rx_done_event_data_t *, void *user_ctx) {
+#ifdef CONFIG_TWAI_ISR_CACHE_SAFE
+#define ESP32_CAN_ISR_ATTR IRAM_ATTR
+static constexpr uint8_t BUFFER_ALLOC_FLAGS = RAMAllocator<uint8_t>::ALLOC_INTERNAL;
+#else
+#define ESP32_CAN_ISR_ATTR
+static constexpr uint8_t BUFFER_ALLOC_FLAGS = RAMAllocator<uint8_t>::NONE;
+#endif
+
+static inline __attribute__((always_inline)) void isr_count(std::atomic<uint32_t> &counter) {
+  counter.store(counter.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+}
+
+ESP32_CAN_ISR_ATTR bool ESP32Can::on_rx_done_(twai_node_handle_t handle, const twai_rx_done_event_data_t *,
+                                              void *user_ctx) {
   auto *self = static_cast<ESP32Can *>(user_ctx);
   const uint32_t head = self->rx_head_.load(std::memory_order_relaxed);
   const uint32_t tail = self->rx_tail_.load(std::memory_order_acquire);
@@ -27,8 +42,8 @@ bool ESP32Can::on_rx_done_(twai_node_handle_t handle, const twai_rx_done_event_d
     return false;
   }
   if (full) {
-    self->rx_missed_.fetch_add(1, std::memory_order_relaxed);
-    self->pending_events_.fetch_or(canbus::CAN_EVENT_RX_QUEUE_FULL, std::memory_order_relaxed);
+    isr_count(self->rx_missed_);
+    self->event_rx_queue_full_.store(1, std::memory_order_relaxed);
     return false;
   }
   item->extended = frame.header.ide;
@@ -39,47 +54,45 @@ bool ESP32Can::on_rx_done_(twai_node_handle_t handle, const twai_rx_done_event_d
   return false;
 }
 
-bool ESP32Can::on_tx_done_(twai_node_handle_t, const twai_tx_done_event_data_t *edata, void *user_ctx) {
+ESP32_CAN_ISR_ATTR bool ESP32Can::on_tx_done_(twai_node_handle_t, const twai_tx_done_event_data_t *edata,
+                                              void *user_ctx) {
   if (!edata->is_tx_success) {
-    static_cast<ESP32Can *>(user_ctx)->tx_failed_.fetch_add(1, std::memory_order_relaxed);
+    isr_count(static_cast<ESP32Can *>(user_ctx)->tx_failed_);
   }
   return false;
 }
 
-bool ESP32Can::on_state_change_(twai_node_handle_t, const twai_state_change_event_data_t *edata,
-                                void *user_ctx) {
+ESP32_CAN_ISR_ATTR bool ESP32Can::on_state_change_(twai_node_handle_t, const twai_state_change_event_data_t *edata,
+                                                   void *user_ctx) {
   auto *self = static_cast<ESP32Can *>(user_ctx);
-  uint8_t events = 0;
   switch (edata->new_sta) {
     case TWAI_ERROR_PASSIVE:
-      events = canbus::CAN_EVENT_PASSIVE;
+      self->event_passive_.store(1, std::memory_order_relaxed);
       break;
     case TWAI_ERROR_BUS_OFF:
-      events = canbus::CAN_EVENT_BUS_OFF;
+      self->event_bus_off_.store(1, std::memory_order_relaxed);
       break;
     case TWAI_ERROR_ACTIVE:
       if (edata->old_sta == TWAI_ERROR_PASSIVE || edata->old_sta == TWAI_ERROR_BUS_OFF) {
-        events = canbus::CAN_EVENT_ACTIVE;
+        self->event_active_.store(1, std::memory_order_relaxed);
       }
       break;
     default:
       break;
   }
   self->bus_off_state_.store(edata->new_sta == TWAI_ERROR_BUS_OFF, std::memory_order_relaxed);
-  if (events != 0) {
-    self->pending_events_.fetch_or(events, std::memory_order_relaxed);
-  }
   return false;
 }
 
-bool ESP32Can::on_error_(twai_node_handle_t, const twai_error_event_data_t *edata, void *user_ctx) {
+ESP32_CAN_ISR_ATTR bool ESP32Can::on_error_(twai_node_handle_t, const twai_error_event_data_t *edata,
+                                            void *user_ctx) {
   auto *self = static_cast<ESP32Can *>(user_ctx);
   const twai_error_flags_t &flags = edata->err_flags;
   if (flags.bit_err || flags.form_err || flags.stuff_err || flags.ack_err) {
-    self->bus_errors_.fetch_add(1, std::memory_order_relaxed);
+    isr_count(self->bus_errors_);
   }
   if (flags.arb_lost) {
-    self->arb_lost_.fetch_add(1, std::memory_order_relaxed);
+    isr_count(self->arb_lost_);
   }
   return false;
 }
@@ -93,11 +106,11 @@ void ESP32Can::release_(bool disable_node) {
     this->node_ = nullptr;
   }
   if (this->rx_items_ != nullptr) {
-    RAMAllocator<RxItem>().deallocate(this->rx_items_, this->rx_slot_count_);
+    RAMAllocator<RxItem>(BUFFER_ALLOC_FLAGS).deallocate(this->rx_items_, this->rx_slot_count_);
     this->rx_items_ = nullptr;
   }
   if (this->tx_slots_ != nullptr) {
-    RAMAllocator<TxSlot>().deallocate(this->tx_slots_, this->tx_slot_count_);
+    RAMAllocator<TxSlot>(BUFFER_ALLOC_FLAGS).deallocate(this->tx_slots_, this->tx_slot_count_);
     this->tx_slots_ = nullptr;
   }
 }
@@ -111,7 +124,7 @@ bool ESP32Can::setup_internal() {
   }
 
   this->rx_slot_count_ = std::max<uint32_t>(this->rx_queue_len_.value_or(DEFAULT_QUEUE_LEN), 1) + 1;
-  this->rx_items_ = RAMAllocator<RxItem>().allocate(this->rx_slot_count_);
+  this->rx_items_ = RAMAllocator<RxItem>(BUFFER_ALLOC_FLAGS).allocate(this->rx_slot_count_);
   if (this->rx_items_ == nullptr) {
     ESP_LOGE(TAG, "Could not allocate %" PRIu32 " receive slots", this->rx_slot_count_);
     return false;
@@ -120,7 +133,7 @@ bool ESP32Can::setup_internal() {
   const uint32_t tx_depth = listen_only ? 0 : std::max<uint32_t>(this->tx_queue_len_.value_or(DEFAULT_QUEUE_LEN), 1);
   if (!listen_only) {
     this->tx_slot_count_ = tx_depth + DRIVER_TX_SLOTS_MAX + 1;
-    this->tx_slots_ = RAMAllocator<TxSlot>().allocate(this->tx_slot_count_);
+    this->tx_slots_ = RAMAllocator<TxSlot>(BUFFER_ALLOC_FLAGS).allocate(this->tx_slot_count_);
     if (this->tx_slots_ == nullptr) {
       ESP_LOGE(TAG, "Could not allocate %" PRIu32 " transmit slots", this->tx_slot_count_);
       this->release_(false);
@@ -171,9 +184,19 @@ canbus::CanEventFlags ESP32Can::get_events() {
   if (this->node_ == nullptr) {
     return {};
   }
-  const uint8_t events = this->pending_events_.exchange(0, std::memory_order_relaxed);
-  if (events & canbus::CAN_EVENT_BUS_OFF) {
+  uint8_t events = 0;
+  if (this->event_passive_.exchange(0, std::memory_order_relaxed) != 0) {
+    events |= canbus::CAN_EVENT_PASSIVE;
+  }
+  if (this->event_active_.exchange(0, std::memory_order_relaxed) != 0) {
+    events |= canbus::CAN_EVENT_ACTIVE;
+  }
+  if (this->event_bus_off_.exchange(0, std::memory_order_relaxed) != 0) {
+    events |= canbus::CAN_EVENT_BUS_OFF;
     this->recovery_pending_ = true;
+  }
+  if (this->event_rx_queue_full_.exchange(0, std::memory_order_relaxed) != 0) {
+    events |= canbus::CAN_EVENT_RX_QUEUE_FULL;
   }
   if (this->recovery_pending_) {
     if (twai_node_recover(this->node_) != ESP_OK) {
