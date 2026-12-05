@@ -11,6 +11,14 @@ This component is tested and verified to work on ESP32 using the `esp32_can` pla
 In addition to the ESP32 board, a CAN transceiver like the SN65HVD230 is required. These can be wired directly to the 3.3V GPIO and supply pins of the ESP32 board.  
 The component has also been tested with the `mcp2515` platform, but due to ESPHome limits (no interrupts, no TX queue, no RX filtering), it's almost guaranteed sensor updates and control messages will be lost, making it unreliable.
 
+This repository also carries an `esp32_can` platform on the ESP-IDF TWAI node driver (`esp_twai_onchip.h`, ESP-IDF 5.5 and newer; the legacy `driver/twai.h`, deprecated in ESP-IDF 6, only as a fallback for older versions). Its configuration is the same as ESPHome's `esp32_can`; `rx_queue_len` and `tx_queue_len` take 1 to 1024. To use it instead of ESPHome's own:
+
+```yaml
+external_components:
+  - source: github://p1ngb4ck/esphome-huawei-r4850@main
+    components: [huawei_r4850, esp32_can]
+```
+
 ## Configuration
 
 ### CAN bus
